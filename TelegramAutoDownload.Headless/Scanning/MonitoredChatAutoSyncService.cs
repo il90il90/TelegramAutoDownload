@@ -32,10 +32,9 @@ public sealed class MonitoredChatAutoSyncService : BackgroundService
                 await Task.Delay(TickInterval, stop).ConfigureAwait(false);
                 await TryRunCycleAsync(stop).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
-                Log.Warning(ex, "MonitoredChatAutoSyncService tick failed");
+                break;
             }
         }
 
@@ -74,12 +73,19 @@ public sealed class MonitoredChatAutoSyncService : BackgroundService
                 // Another bootstrap is running — try remaining chats on the next tick.
                 break;
             }
-            catch (Exception ex)
+            catch (InvalidOperationException ex)
             {
                 Log.Warning(ex, "Auto-sync failed to start for chat {ChatId}", chat.Id);
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(2), stop).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), stop).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                break;
+            }
         }
     }
 }
