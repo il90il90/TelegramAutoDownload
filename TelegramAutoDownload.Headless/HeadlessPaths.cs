@@ -44,10 +44,32 @@ public static class HeadlessPaths
 
     static HeadlessPaths()
     {
-        Directory.CreateDirectory(DataDir);
-        Directory.CreateDirectory(DownloadsDir);
-        Directory.CreateDirectory(LogsDir);
-        Directory.CreateDirectory(ToolsDir);
-        SecretFileWriter.ApplyDirectoryMode(DataDir);
+        try
+        {
+            EnsureDirectory(DataDir);
+            EnsureDirectory(DownloadsDir);
+            EnsureDirectory(LogsDir);
+            EnsureDirectory(ToolsDir);
+            SecretFileWriter.ApplyDirectoryMode(DataDir);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw new InvalidOperationException(
+                "Cannot create required data directories on the bind-mounted volume. " +
+                $"Failed path: {ex.Message}. " +
+                "The headless image runs as UID/GID 1654 (aspnet 'app' user). " +
+                "On Synology/NAS, fix host ownership before starting the container, e.g. " +
+                "sudo mkdir -p /volume1/docker/telegram-auto-download/data " +
+                "&& sudo chown -R 1654:1654 /volume1/docker/telegram-auto-download/data. " +
+                "Alternatively set compose user: to your DSM user UID:GID, or pre-create logs/ with matching ownership.",
+                ex);
+        }
+    }
+
+    private static void EnsureDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        Directory.CreateDirectory(path);
     }
 }

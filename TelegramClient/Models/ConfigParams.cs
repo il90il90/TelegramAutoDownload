@@ -55,6 +55,12 @@ namespace TelegramAutoDownload.Models
         /// </summary>
         public bool DownloadsPaused { get; set; } = false;
 
+        /// <summary>
+        /// Periodic history sync (bootstrap) for monitored chats, in minutes.
+        /// <c>0</c> disables. Default 30.
+        /// </summary>
+        public int AutoSyncMonitoredIntervalMinutes { get; set; } = 30;
+
         // Notification preferences — which events should trigger a Telegram bot message
         public bool NotifyOnStartup { get; set; } = true;
         public bool NotifyOnProgress { get; set; } = true;

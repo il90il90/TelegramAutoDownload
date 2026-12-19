@@ -136,11 +136,11 @@
     <table id="chat-table">
       <thead>
         <tr>
-          <th data-col="monitor" title="Monitor this chat">Monitor</th>
-          <th data-col="name">Name</th>
-          <th data-col="type">Type</th>
-          <th data-col="members">Members</th>
-          <th data-col="minmb" title="Min file size in MB">Min MB</th>
+          <th data-col="monitor" class="sortable" title="Monitor this chat">Monitor</th>
+          <th data-col="name" class="sortable">Name</th>
+          <th data-col="type" class="sortable">Type</th>
+          <th data-col="members" class="sortable">Members</th>
+          <th data-col="minmb" class="sortable" title="Min file size in MB">Min MB</th>
           <th data-col="media" title="Videos, Photos, Music, Files">Media types</th>
           <th data-col="plugins" title="YouTube, Social, Direct, Torrent">URL plugins</th>
           <th data-col="filter">Filter (regex; ;)</th>
@@ -148,7 +148,7 @@
           <th data-col="mute" title="Mute Telegram notifications">Mute</th>
           <th data-col="reactions" title="Done / download start / history reaction emoji">Reactions</th>
           <th data-col="history">History</th>
-          <th data-col="sync" title="Last bootstrap / history scan">Last sync</th>
+          <th data-col="sync" class="sortable" title="Last bootstrap / history scan">Last sync</th>
           <th data-col="bootstrap" title="Rate-limited history scan → queue">Bootstrap</th>
           <th data-col="test" title="Probe download newest 10 media">Test</th>
         </tr>
@@ -191,6 +191,10 @@
       <label id="lbl-max-parallel" class="parallel-max hidden">Max parallel bootstraps (1–10)
         <input id="q-max-parallel" type="number" min="1" max="10" step="1">
       </label>
+      <label id="lbl-auto-sync">Monitored chat auto-sync (minutes; 0 = off)
+        <input id="q-auto-sync" type="number" min="0" max="1440" step="5">
+        <span class="hint">Runs history sync on each monitored chat on this interval. Enabling monitor also starts an initial sync.</span>
+      </label>
       <div id="parallel-warn" class="warn-box hidden"></div>
       <button id="btn-save-limits">Save limits</button>
       <button id="btn-reset-limits" type="button" class="inline">Reset to server defaults</button>
@@ -219,6 +223,7 @@
     <h3>Skipped items
       <button id="btn-refresh-skipped" class="inline">Refresh</button>
       <button id="btn-retry-all-skipped" class="inline">Retry all skipped</button>
+      <button id="btn-delete-all-skipped" class="inline danger">Clear all skipped</button>
     </h3>
     <p class="hint">Skipped is usually intentional: already on disk, duplicate, sticker/voice, type disabled, below Min MB, or regex filter. Hover a row for the reason.</p>
     <div class="table-scroll">
@@ -247,11 +252,18 @@
 
   <!-- STATUS -->
   <section id="tab-status" class="tab" role="tabpanel" aria-labelledby="tabbtn-status">
+    <p id="status-refreshed" class="hint muted">Metrics refresh every few seconds while this tab is open.</p>
     <div class="cards">
       <div class="metric"><span class="muted">Monitored</span><strong id="m-monitored">0</strong></div>
-      <div class="metric"><span class="muted">Active</span><strong id="m-active">0</strong></div>
+      <div class="metric"><span class="muted">Live active</span><strong id="m-active">0</strong></div>
+      <div class="metric"><span class="muted">DB in progress</span><strong id="m-queue-inprogress">0</strong></div>
+      <div class="metric"><span class="muted">Queued</span><strong id="m-queue-queued">0</strong></div>
+      <div class="metric"><span class="muted">Pending</span><strong id="m-queue-pending">0</strong></div>
+      <div class="metric"><span class="muted">Failed</span><strong id="m-queue-failed">0</strong></div>
+      <div class="metric"><span class="muted">Skipped</span><strong id="m-queue-skipped">0</strong></div>
       <div class="metric"><span class="muted">Folder</span><strong id="m-folder">—</strong></div>
       <div class="metric"><span class="muted">Downloads</span><strong id="m-downloads-state">—</strong></div>
+      <div class="metric"><span class="muted">Auto-sync</span><strong id="m-auto-sync">—</strong></div>
       <div class="metric"><span class="muted">Flood wait</span><strong id="m-flood">—</strong></div>
     </div>
     <h3>Live downloads</h3>

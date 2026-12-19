@@ -104,4 +104,31 @@ public sealed class MediaRepositoryTests : IAsyncLifetime
         (await _repo.GetAsync(501, 3))!.status.Should().Be(MediaStatus.Failed.ToDbValue());
         (await _repo.GetAsync(500, 1))!.status.Should().Be(MediaStatus.Queued.ToDbValue());
     }
+
+    [Fact]
+    public async Task DeleteAllSkippedAsync_and_DeleteMediaAsync_remove_rows()
+    {
+        await _repo.InsertPendingAsync(PendingRow(600, 1));
+        await _repo.SetStatusAsync(600, 1, MediaStatus.Skipped, "dup");
+        (await _repo.DeleteAllSkippedAsync()).Should().Be(1);
+        (await _repo.GetAsync(600, 1)).Should().BeNull();
+
+        await _repo.InsertPendingAsync(PendingRow(600, 2));
+        await _repo.SetStatusAsync(600, 2, MediaStatus.Failed, "x");
+        (await _repo.DeleteMediaAsync(600, 2)).Should().BeTrue();
+        (await _repo.DeleteMediaAsync(600, 2)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task IgnoreMediaAsync_adds_legacy_dedup_when_document_present()
+    {
+        var row = PendingRow(700, 1);
+        row.document_id = 4242;
+        await _repo.InsertPendingAsync(row);
+        await _repo.SetStatusAsync(700, 1, MediaStatus.Failed, "unavailable");
+
+        (await _repo.IgnoreMediaAsync(700, 1)).Should().BeTrue();
+        (await _repo.GetAsync(700, 1)).Should().BeNull();
+        (await _repo.IsKnownDocumentAsync(4242)).Should().BeTrue();
+    }
 }

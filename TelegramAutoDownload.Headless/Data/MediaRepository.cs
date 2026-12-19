@@ -192,6 +192,77 @@ public sealed class MediaRepository
                 """);
         }).ConfigureAwait(false);
 
+    /// <summary>Remove one queue row.</summary>
+    public async Task<bool> DeleteMediaAsync(long chatId, int messageId) =>
+        await WithWriteLockAsync(async c =>
+        {
+            var deleted = await c.ExecuteAsync(
+                "DELETE FROM Media WHERE chat_id = @chatId AND message_id = @messageId",
+                new { chatId, messageId });
+            return deleted == 1;
+        }).ConfigureAwait(false);
+
+    /// <summary>Permanently remove skipped rows from the queue database.</summary>
+    public async Task<int> DeleteAllSkippedAsync(long? chatId = null) =>
+        await WithWriteLockAsync(async c =>
+        {
+            if (chatId.HasValue)
+            {
+                return await c.ExecuteAsync(
+                    "DELETE FROM Media WHERE status = 'skipped' AND chat_id = @chatId",
+                    new { chatId = chatId.Value });
+            }
+
+            return await c.ExecuteAsync("DELETE FROM Media WHERE status = 'skipped'");
+        }).ConfigureAwait(false);
+
+    /// <summary>
+    /// Drop a failed/skipped row and, when <c>document_id</c> is set, record it in
+    /// <c>LegacyDedup</c> so future scans treat it as already handled.
+    /// </summary>
+    public async Task<bool> IgnoreMediaAsync(long chatId, int messageId) =>
+        await WithWriteLockAsync(async c =>
+        {
+            var row = await c.QuerySingleOrDefaultAsync<MediaRecord>(
+                "SELECT * FROM Media WHERE chat_id = @chatId AND message_id = @messageId",
+                new { chatId, messageId });
+            if (row == null) return false;
+
+            if (row.document_id is > 0)
+            {
+                await c.ExecuteAsync(
+                    "INSERT OR IGNORE INTO LegacyDedup (document_id) VALUES (@documentId)",
+                    new { documentId = row.document_id.Value });
+            }
+
+            await c.ExecuteAsync(
+                "DELETE FROM Media WHERE chat_id = @chatId AND message_id = @messageId",
+                new { chatId, messageId });
+            return true;
+        }).ConfigureAwait(false);
+
+    /// <summary>
+    /// Rows stuck in <c>in_progress</c> longer than <paramref name="staleMinutes"/> go back to
+    /// <c>queued</c> so the orchestrator can continue other work.
+    /// </summary>
+    public async Task<int> ReclaimStuckInProgressAsync(int staleMinutes = 10) =>
+        await WithWriteLockAsync(async c =>
+        {
+            if (staleMinutes < 1) staleMinutes = 1;
+            var offset = $"-{staleMinutes} minutes";
+            return await c.ExecuteAsync(
+                """
+                UPDATE Media
+                   SET status     = 'queued',
+                       queued_at  = datetime('now'),
+                       last_error = 'Reclaimed — stale in_progress (no completion)'
+                 WHERE status = 'in_progress'
+                   AND started_at IS NOT NULL
+                   AND datetime(started_at) < datetime('now', @offset)
+                """,
+                new { offset });
+        }).ConfigureAwait(false);
+
     /// <summary>Permanently remove failed rows from the queue database.</summary>
     public async Task<int> DeleteAllFailedAsync(long? chatId = null) =>
         await WithWriteLockAsync(async c =>

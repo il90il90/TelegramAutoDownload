@@ -27,6 +27,7 @@ public sealed class DownloadOrchestrator : BackgroundService
 
     private static readonly TimeSpan IdlePollDelay = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan BusyPollDelay = TimeSpan.FromMilliseconds(500);
+    private const int StaleInProgressMinutes = 10;
 
     public DownloadOrchestrator(MediaRepository repo, HeadlessHost host, ITelegramApiBudget budget)
     {
@@ -56,6 +57,11 @@ public sealed class DownloadOrchestrator : BackgroundService
                     await SafeDelay(IdlePollDelay, stop);
                     continue;
                 }
+
+                var reclaimed = await _repo.ReclaimStuckInProgressAsync(StaleInProgressMinutes)
+                    .ConfigureAwait(false);
+                if (reclaimed > 0)
+                    Log.Warning("Reclaimed {Count} stale in_progress queue row(s)", reclaimed);
 
                 _budget.ConfigureDownloadConcurrency(Math.Max(1, _host.ReadConfig().DownloadThreads));
                 var capacity = _budget.AvailableDownloadSlots;

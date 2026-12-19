@@ -238,6 +238,8 @@ header nav button:focus-visible { outline-color: #fff; }
 @keyframes skeleton { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 
 .col-hidden { display: none; }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { text-decoration: underline; }
 .media-checks, .plugin-checks { display: flex; flex-wrap: wrap; gap: .15rem .35rem; }
 .media-checks label, .plugin-checks label { display: inline-flex; align-items: center; gap: .2rem; margin: 0; font-size: 11px; }
 .reaction-inputs { display: flex; flex-direction: column; gap: .2rem; min-width: 88px; }

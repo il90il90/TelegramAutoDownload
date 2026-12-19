@@ -57,6 +57,7 @@ builder.Services.AddSingleton<HeadlessLogReader>();
 builder.Services.AddSingleton<WebAuthLoginLimiter>();
 builder.Services.AddSingleton(WebAuthService.Load());
 builder.Services.AddHostedService<DownloadOrchestrator>();
+builder.Services.AddHostedService<MonitoredChatAutoSyncService>();
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
@@ -324,6 +325,7 @@ app.MapGet("/api/settings/limits", (HeadlessHost host, FloodWaitTracker flood, B
         downloadThreads           = cfg.DownloadThreads,
         allowParallelBootstrap    = cfg.AllowParallelBootstrap,
         maxParallelBootstraps     = cfg.MaxParallelBootstraps,
+        autoSyncMonitoredIntervalMinutes = cfg.AutoSyncMonitoredIntervalMinutes,
         downloadsPaused           = cfg.DownloadsPaused,
         activeBootstrapJobs       = mgr.ActiveCount,
         defaults = new
@@ -355,6 +357,8 @@ app.MapPost("/api/settings/limits", (HeadlessHost host, LimitsRequest req) =>
             c.AllowParallelBootstrap = req.AllowParallelBootstrap.Value;
         if (req.MaxParallelBootstraps.HasValue)
             c.MaxParallelBootstraps = Math.Clamp(req.MaxParallelBootstraps.Value, 1, RateLimitThresholds.MaxParallelBootstrapsCap);
+        if (req.AutoSyncMonitoredIntervalMinutes.HasValue)
+            c.AutoSyncMonitoredIntervalMinutes = Math.Clamp(req.AutoSyncMonitoredIntervalMinutes.Value, 0, 24 * 60);
     });
     return Results.Json(new { ok = true });
 });
@@ -376,10 +380,11 @@ app.MapPost("/api/chats/refresh", async (HeadlessHost host) =>
     catch (InvalidOperationException ex) { return Results.BadRequest(new { error = ex.Message }); }
 });
 
-app.MapPatch("/api/chats/{id:long}", (long id, HeadlessHost host, ChatPatch patch) =>
+app.MapPatch("/api/chats/{id:long}", (long id, HeadlessHost host, BootstrapManager mgr, ChatPatch patch) =>
 {
     try
     {
+        var wasSelected = host.ReadConfig().Chats.FirstOrDefault(c => c.Id == id)?.Selected ?? false;
         host.UpdateChatSettings(id, chat =>
         {
             if (patch.Selected      .HasValue) chat.Selected           = patch.Selected.Value;
@@ -400,6 +405,15 @@ app.MapPatch("/api/chats/{id:long}", (long id, HeadlessHost host, ChatPatch patc
             if (patch.Plugins != null)
                 chat.EnabledPlugins = new Dictionary<string, bool>(patch.Plugins, StringComparer.OrdinalIgnoreCase);
         });
+        if (patch.Selected == true && !wasSelected && host.Telegram is { IsConnected: true })
+        {
+            var chat = host.ReadConfig().Chats.FirstOrDefault(c => c.Id == id);
+            if (chat is { Selected: true })
+            {
+                try { mgr.Start(chat); }
+                catch (BootstrapConflictException) { /* another scan is already running */ }
+            }
+        }
         return Results.Json(new { ok = true });
     }
     catch (KeyNotFoundException ex) { return Results.NotFound(new { error = ex.Message }); }
@@ -602,6 +616,26 @@ app.MapPost("/api/queue/delete-failed", async (MediaRepository repo, long? chatI
     return Results.Json(new { ok = true, deleted });
 });
 
+app.MapPost("/api/queue/delete-skipped", async (MediaRepository repo, long? chatId) =>
+{
+    var deleted = await repo.DeleteAllSkippedAsync(chatId);
+    return Results.Json(new { ok = true, deleted });
+});
+
+app.MapDelete("/api/queue/{chatId:long}/{messageId:int}",
+    async (long chatId, int messageId, MediaRepository repo) =>
+{
+    var deleted = await repo.DeleteMediaAsync(chatId, messageId);
+    return deleted ? Results.Json(new { ok = true }) : Results.NotFound();
+});
+
+app.MapPost("/api/queue/{chatId:long}/{messageId:int}/ignore",
+    async (long chatId, int messageId, MediaRepository repo) =>
+{
+    var ok = await repo.IgnoreMediaAsync(chatId, messageId);
+    return ok ? Results.Json(new { ok = true }) : Results.NotFound();
+});
+
 app.MapPost("/api/queue/clear", async (MediaRepository repo, long chatId) =>
 {
     if (chatId == 0) return Results.BadRequest(new { error = "chatId is required." });
@@ -640,9 +674,13 @@ app.MapGet("/api/downloads", (HeadlessHost host) =>
         at     = d.UpdatedAt,
     })));
 
-app.MapGet("/api/status", (HeadlessHost host, LoginCoordinator login, FloodWaitTracker flood) =>
+app.MapGet("/api/status", async (HeadlessHost host, LoginCoordinator login, FloodWaitTracker flood, MediaRepository repo) =>
 {
     var cfg = host.ReadConfig();
+    var counts = await repo.GetGlobalStatusCountsAsync();
+    long QueueCount(string status) =>
+        counts.FirstOrDefault(c => string.Equals(c.status, status, StringComparison.OrdinalIgnoreCase))?.count ?? 0;
+    var live = host.SnapshotDownloads().ToList();
     return Results.Json(new
     {
         loggedIn        = login.IsLoggedIn,
@@ -651,8 +689,20 @@ app.MapGet("/api/status", (HeadlessHost host, LoginCoordinator login, FloodWaitT
         monitoredChats  = cfg.Chats.Count(c => c.Selected),
         totalChats      = cfg.Chats.Count,
         downloadsPaused = cfg.DownloadsPaused,
-        activeDownloads = host.SnapshotDownloads().Count(d => d.Status == DownloadStatus.Downloading),
+        autoSyncMonitoredIntervalMinutes = cfg.AutoSyncMonitoredIntervalMinutes,
+        activeDownloads = live.Count(d => d.Status == DownloadStatus.Downloading),
+        liveDownloadRows = live.Count,
+        queue = new
+        {
+            pending    = QueueCount("pending"),
+            queued     = QueueCount("queued"),
+            inProgress = QueueCount("in_progress"),
+            done       = QueueCount("done"),
+            failed     = QueueCount("failed"),
+            skipped    = QueueCount("skipped"),
+        },
         floodWait       = ToFloodJson(flood.Snapshot()),
+        refreshedAt     = DateTimeOffset.UtcNow,
     });
 });
 
@@ -744,7 +794,8 @@ internal record LimitsRequest(
     double ScannerApiRefillPerSecond,
     int? DownloadThreads,
     bool? AllowParallelBootstrap,
-    int? MaxParallelBootstraps);
+    int? MaxParallelBootstraps,
+    int? AutoSyncMonitoredIntervalMinutes);
 
 internal record BootstrapRequest(bool OverrideParallel = false);
 

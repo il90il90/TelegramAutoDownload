@@ -31,5 +31,6 @@ services:
     volumes:
       - ${DATA_VOLUME:-./data}:/data
       - ${DOWNLOADS_VOLUME:-./downloads}:/downloads
-    # Optional: match host UID/GID on Synology/NAS (example: user: "1029:100")
-    # user: "1654:1654"   # default app user in mcr.microsoft.com/dotnet/aspnet:8.0
+    # NAS: host data dir must be writable by container UID 1654 (default aspnet user), e.g.
+    #   sudo chown -R 1654:1654 /volume1/docker/telegram-auto-download/data
+    # Or override runtime user to match the host folder owner: user: "1029:100"

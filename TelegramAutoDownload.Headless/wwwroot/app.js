@@ -524,6 +524,52 @@ $('#chat-search').oninput = () => {
   chatSearchTimer = setTimeout(() => renderChats(), 300);
 };
 
+const CHAT_SORT_COLUMNS = new Set(['monitor', 'name', 'type', 'members', 'minmb', 'sync']);
+let chatSort = { ...(loadUiPrefs().chatSort || { col: 'name', dir: 1 }) };
+
+function chatSortValue(c, col) {
+  switch (col) {
+    case 'monitor': return c.selected ? 1 : 0;
+    case 'name': return (c.name || '').toLowerCase();
+    case 'type': return (c.type || '').toLowerCase();
+    case 'members': return Number(c.membersCount) || 0;
+    case 'minmb': return Number(c.downloadFromSize) || 0;
+    case 'sync': return queueByChat[c.id]?.lastScannedDate || '';
+    default: return '';
+  }
+}
+
+function compareChatSort(a, b) {
+  const selDiff = Number(b.selected) - Number(a.selected);
+  if (selDiff !== 0) return selDiff;
+  const col = CHAT_SORT_COLUMNS.has(chatSort.col) ? chatSort.col : 'name';
+  const va = chatSortValue(a, col);
+  const vb = chatSortValue(b, col);
+  let cmp = 0;
+  if (typeof va === 'number' && typeof vb === 'number') cmp = va - vb;
+  else cmp = String(va).localeCompare(String(vb));
+  return cmp * (chatSort.dir || 1);
+}
+
+function updateChatSortHeaders() {
+  $$('#chat-table thead th.sortable').forEach(th => {
+    const col = th.dataset.col;
+    const base = th.textContent.replace(/[\s▲▼]+$/, '').trim();
+    if (col === chatSort.col) th.textContent = `${base} ${chatSort.dir === -1 ? '▼' : '▲'}`;
+    else th.textContent = base;
+  });
+}
+
+$('#chat-table thead')?.addEventListener('click', (e) => {
+  const th = e.target.closest('th.sortable');
+  if (!th?.dataset.col) return;
+  const col = th.dataset.col;
+  if (chatSort.col === col) chatSort.dir = chatSort.dir === 1 ? -1 : 1;
+  else { chatSort.col = col; chatSort.dir = 1; }
+  saveUiPrefs({ chatSort });
+  renderChats();
+});
+
 async function renderChats() {
   if (tableHasFocusedInput('#chat-table')) return;
   const q = ($('#chat-search').value || loadUiPrefs().chatFilter || '').trim().toLowerCase();
@@ -537,7 +583,8 @@ async function renderChats() {
   }
   const rows = allChats
     .filter(c => !q || (c.name + ' ' + c.username).toLowerCase().includes(q))
-    .sort((a, b) => Number(b.selected) - Number(a.selected) || a.name.localeCompare(b.name));
+    .sort(compareChatSort);
+  updateChatSortHeaders();
   $('#chat-count').textContent = `${rows.filter(r => r.selected).length} / ${allChats.length} monitored`;
   $('#chats-empty')?.classList.toggle('hidden', rows.length > 0);
   const tbody = $('#chat-table tbody');
@@ -824,6 +871,44 @@ async function retryAllSkipped(chatId = null) {
   refreshQueue();
 }
 
+async function deleteAllSkipped(chatId = null) {
+  const stats = await api('/api/queue/stats');
+  const count = chatId
+    ? statusCount(
+        (await api('/api/queue/stats/by-chat')).find(r => r.chatId === chatId)?.byStatus,
+        'skipped')
+    : statusCount(stats.byStatus, 'skipped');
+  if (!count) {
+    toast('No skipped items to clear.');
+    return;
+  }
+  const scope = chatId ? `"${chatName(chatId)}"` : 'all chats';
+  if (!await confirmDialog({ message: `Remove ${count} skipped record(s) for ${scope} from the queue database?\n\nThis does not delete files on disk. Use this to clear noise after reviewing reasons.`, confirmText: 'Clear', danger: true }))
+    return;
+  const url = chatId
+    ? `/api/queue/delete-skipped?chatId=${chatId}`
+    : '/api/queue/delete-skipped';
+  const res = await api(url, { method: 'POST' });
+  toast(`Cleared ${res.deleted} skipped record(s).`);
+  refreshQueue();
+}
+
+async function dismissQueueItem(chatId, messageId) {
+  await api(`/api/queue/${chatId}/${messageId}`, { method: 'DELETE' });
+  refreshQueue();
+}
+
+async function ignoreQueueItem(chatId, messageId) {
+  if (!await confirmDialog({
+    message: 'Ignore this item?\n\nIt will be removed from the failed list. If it has a Telegram document ID, future scans will treat it as already handled (same as legacy dedup).',
+    confirmText: 'Ignore',
+    danger: true,
+  })) return;
+  await api(`/api/queue/${chatId}/${messageId}/ignore`, { method: 'POST' });
+  toast('Item ignored.');
+  refreshQueue();
+}
+
 async function deleteAllFailed(chatId = null) {
   const stats = await api('/api/queue/stats');
   const count = chatId
@@ -896,6 +981,7 @@ async function refreshQueue() {
       $('#q-capacity').value = limits.scannerApiCapacity ?? 5;
       $('#q-refill').value   = limits.scannerApiRefillPerSecond ?? 1;
       $('#q-threads').value  = limits.downloadThreads ?? 3;
+      if ($('#q-auto-sync')) $('#q-auto-sync').value = limits.autoSyncMonitoredIntervalMinutes ?? 30;
     }
     applyLimitWarnings(
       Number($('#q-capacity').value),
@@ -1037,13 +1123,18 @@ function renderSkippedItems(items) {
       <td>${escape(it.kind || '')}</td>
       <td>${fmtBytes(it.sizeBytes)}</td>
       <td class="error-cell" title="${escape(reason)}">${escape(reason)}</td>
-      <td><button data-act="retry">Retry</button></td>`;
+      <td class="row-actions"><button data-act="retry">Retry</button> <button data-act="dismiss" class="inline">Dismiss</button></td>`;
     tr.querySelector('[data-act="retry"]').onclick = async (e) => {
       e.target.disabled = true;
       try {
         await api(`/api/queue/${it.chatId}/${it.messageId}/retry`, { method: 'POST' });
         refreshQueue();
       } catch (err) { toastError(err.message); e.target.disabled = false; }
+    };
+    tr.querySelector('[data-act="dismiss"]').onclick = async (e) => {
+      e.target.disabled = true;
+      try { await dismissQueueItem(it.chatId, it.messageId); }
+      catch (err) { toastError(err.message); e.target.disabled = false; }
     };
     body.appendChild(tr);
   });
@@ -1066,13 +1157,23 @@ function renderFailedItems(items) {
       <td>${fmtBytes(it.sizeBytes)}</td>
       <td>${it.attempts ?? 0}</td>
       <td class="error-cell">${escape(it.lastError || '')}</td>
-      <td><button data-act="retry">Retry</button></td>`;
+      <td class="row-actions"><button data-act="retry">Retry</button> <button data-act="ignore" class="inline danger">Ignore</button> <button data-act="dismiss" class="inline">Dismiss</button></td>`;
     tr.querySelector('[data-act="retry"]').onclick = async (e) => {
       e.target.disabled = true;
       try {
         await api(`/api/queue/${it.chatId}/${it.messageId}/retry`, { method: 'POST' });
         refreshQueue();
       } catch (err) { toastError(err.message); e.target.disabled = false; }
+    };
+    tr.querySelector('[data-act="ignore"]').onclick = async (e) => {
+      e.target.disabled = true;
+      try { await ignoreQueueItem(it.chatId, it.messageId); }
+      catch (err) { toastError(err.message); e.target.disabled = false; }
+    };
+    tr.querySelector('[data-act="dismiss"]').onclick = async (e) => {
+      e.target.disabled = true;
+      try { await dismissQueueItem(it.chatId, it.messageId); }
+      catch (err) { toastError(err.message); e.target.disabled = false; }
     };
     body.appendChild(tr);
   });
@@ -1106,6 +1207,7 @@ $('#btn-save-limits').onclick = async () => {
         downloadThreads: threads,
         allowParallelBootstrap: $('#q-parallel').checked,
         maxParallelBootstraps: Number($('#q-max-parallel').value) || 3,
+        autoSyncMonitoredIntervalMinutes: Number($('#q-auto-sync')?.value ?? 30),
       }),
     });
     toast('Limits saved — active scans pick them up immediately.');
@@ -1115,6 +1217,13 @@ $('#btn-save-limits').onclick = async () => {
 
 $('#btn-refresh-failed').onclick = () => refreshQueue();
 $('#btn-refresh-skipped').onclick = () => refreshQueue();
+$('#btn-delete-all-skipped').onclick = async () => {
+  const btn = $('#btn-delete-all-skipped');
+  btn.disabled = true;
+  try { await deleteAllSkipped(); }
+  catch (err) { toastError(err.message); }
+  finally { btn.disabled = false; }
+};
 $('#btn-retry-all-skipped').onclick = async () => {
   const btn = $('#btn-retry-all-skipped');
   btn.disabled = true;
@@ -1155,9 +1264,21 @@ async function refreshStatus() {
     const [s, downloads] = await Promise.all([api('/api/status'), api('/api/downloads')]);
     markLoaderOk('status');
     $('#m-monitored').textContent = `${s.monitoredChats} / ${s.totalChats}`;
-    $('#m-active').textContent = s.activeDownloads;
+    $('#m-active').textContent = s.activeDownloads ?? 0;
+    if ($('#m-queue-inprogress')) $('#m-queue-inprogress').textContent = s.queue?.inProgress ?? 0;
+    if ($('#m-queue-queued')) $('#m-queue-queued').textContent = s.queue?.queued ?? 0;
+    if ($('#m-queue-pending')) $('#m-queue-pending').textContent = s.queue?.pending ?? 0;
+    if ($('#m-queue-failed')) $('#m-queue-failed').textContent = s.queue?.failed ?? 0;
+    if ($('#m-queue-skipped')) $('#m-queue-skipped').textContent = s.queue?.skipped ?? 0;
+    if ($('#m-auto-sync')) {
+      const m = s.autoSyncMonitoredIntervalMinutes ?? 0;
+      $('#m-auto-sync').textContent = m > 0 ? `every ${m} min` : 'Off';
+    }
     $('#m-folder').textContent = s.downloadFolder || '—';
     $('#m-downloads-state').textContent = s.downloadsPaused ? 'Paused' : 'Running';
+    if ($('#status-refreshed') && s.refreshedAt) {
+      $('#status-refreshed').textContent = `Updated ${new Date(s.refreshedAt).toLocaleTimeString()} — polls every few seconds on this tab.`;
+    }
     if (s.floodWait?.active) {
       $('#m-flood').textContent = `~${s.floodWait.remainingSeconds}s`;
     } else {
@@ -1297,7 +1418,9 @@ async function poll() {
     if (ls.loggedIn && !loggedIn) await refreshLoginStatus();
     else if (!ls.loggedIn && loggedIn) await refreshLoginStatus();
     if (loggedIn) await refreshGlobalDownloadsPaused();
-    if (loggedIn && $('#tab-status').classList.contains('active')) await refreshStatus();
+    if (loggedIn && $('#tab-status').classList.contains('active')) {
+      await refreshStatus();
+    }
     if (loggedIn && $('#tab-queue').classList.contains('active')) await refreshQueue();
   } catch {
     if ($('#conn')) $('#conn').className = 'bad';
